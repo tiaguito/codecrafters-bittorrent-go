@@ -53,5 +53,4 @@ func (i *Info) Hash() (infohash.T, error) {
 	}
 	h := sha1.Sum(buf.Bytes())
 	return h, nil
->>>>>>> 0550413 (Refactoring)
 }
