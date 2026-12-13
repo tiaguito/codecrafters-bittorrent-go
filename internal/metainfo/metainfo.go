@@ -28,7 +28,7 @@ func Load(payload io.Reader) (MetaInfo, error) {
 	return m, nil
 }
 
-func (m *MetaInfo) hash() (infohash.T, error) {
+func (m *MetaInfo) Hash() (infohash.T, error) {
 	var buf bytes.Buffer
 	err := bencode.Marshal(&buf, *m)
 	if err != nil {
@@ -38,7 +38,7 @@ func (m *MetaInfo) hash() (infohash.T, error) {
 	return h, nil
 }
 
-func (m *MetaInfo) splitPieceHashes() ([]infohash.T, error) {
+func (m *MetaInfo) SplitPieceHashes() ([]infohash.T, error) {
 	buf := []byte(m.Pieces)
 
 	if len(buf)%infohash.Size != 0 {
@@ -56,7 +56,7 @@ func (m *MetaInfo) splitPieceHashes() ([]infohash.T, error) {
 func (m MetaInfo) String() string {
 	var str []string
 	str = append(str, fmt.Sprintf("Piece Length: %d", m.PieceLength))
-	pieceHashes, _ := m.splitPieceHashes()
+	pieceHashes, _ := m.SplitPieceHashes()
 	str = append(str, fmt.Sprintln("Piece Hashes: "))
 	for pieceHash := range pieceHashes {
 		str = append(str, fmt.Sprintln(pieceHash))

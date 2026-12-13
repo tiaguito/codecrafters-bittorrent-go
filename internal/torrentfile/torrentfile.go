@@ -1,13 +1,13 @@
 package torrentfile
 
 import (
-	"bytes"
-	"crypto/sha1"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
 	"github.com/codecrafters-io/bittorrent-starter-go/internal/magnet"
+	"github.com/codecrafters-io/bittorrent-starter-go/internal/metainfo"
 	infohash "github.com/codecrafters-io/bittorrent-starter-go/internal/types"
 	"github.com/jackpal/bencode-go"
 )
@@ -21,16 +21,9 @@ type TorrentFile struct {
 	Name        string
 }
 
-type bencodeInfo struct {
-	Length      int    `bencode:"length"`
-	Name        string `bencode:"name"`
-	PieceLength int    `bencode:"piece length"`
-	Pieces      string `bencode:"pieces"`
-}
-
 type bencodeTorrent struct {
-	Announce string      `bencode:"announce"`
-	Info     bencodeInfo `bencode:"info"`
+	Announce string            `bencode:"announce"`
+	Info     metainfo.MetaInfo `bencode:"info"`
 }
 
 func Open(path string) (TorrentFile, error) {
@@ -48,51 +41,40 @@ func Open(path string) (TorrentFile, error) {
 	return bto.toTorrentFile()
 }
 
-func ToTorrentFile(m magnet.Magnet, payload []byte) (TorrentFile, error) {
-	bi := bencodeInfo{}
-
-	if err := bencode.Unmarshal(bytes.NewReader(payload), &bi); err != nil {
-		return TorrentFile{}, fmt.Errorf("error unmarshalling bencode stream")
+func Load(mg magnet.Magnet, payload io.Reader) (TorrentFile, error) {
+	m, err := metainfo.Load(payload)
+	if err != nil {
+		return TorrentFile{}, err
 	}
 
-	t, err := bi.toTorrentFile()
+	hash, err := m.Hash()
+	if err != nil {
+		return TorrentFile{}, err
+	}
 
-	t.Announce = m.Trackers[0]
+	pieceHashes, err := m.SplitPieceHashes()
+	if err != nil {
+		return TorrentFile{}, err
+	}
+
+	t := TorrentFile{
+		Announce:    mg.Trackers[0],
+		InfoHash:    hash,
+		PieceHashes: pieceHashes,
+		PieceLength: m.PieceLength,
+		Length:      m.Length,
+		Name:        m.Name,
+	}
 
 	return t, err
 }
 
-func (i *bencodeInfo) hash() (infohash.T, error) {
-	var buf bytes.Buffer
-	err := bencode.Marshal(&buf, *i)
-	if err != nil {
-		return infohash.T{}, err
-	}
-	h := sha1.Sum(buf.Bytes())
-	return h, nil
-}
-
-func (i *bencodeInfo) splitPieceHashes() ([]infohash.T, error) {
-	buf := []byte(i.Pieces)
-
-	if len(buf)%infohash.Size != 0 {
-		return nil, fmt.Errorf("received malformed pieces of length %d", len(buf))
-	}
-	numHashes := len(buf) / infohash.Size
-	hashes := make([]infohash.T, numHashes)
-
-	for i := 0; i < numHashes; i++ {
-		copy(hashes[i][:], buf[i*infohash.Size:(i+1)*infohash.Size])
-	}
-	return hashes, nil
-}
-
 func (bto *bencodeTorrent) toTorrentFile() (TorrentFile, error) {
-	infoHash, err := bto.Info.hash()
+	infoHash, err := bto.Info.Hash()
 	if err != nil {
 		return TorrentFile{}, err
 	}
-	pieceHashes, err := bto.Info.splitPieceHashes()
+	pieceHashes, err := bto.Info.SplitPieceHashes()
 	if err != nil {
 		return TorrentFile{}, err
 	}
@@ -104,27 +86,6 @@ func (bto *bencodeTorrent) toTorrentFile() (TorrentFile, error) {
 		Length:      bto.Info.Length,
 		Name:        bto.Info.Name,
 	}
-	return t, nil
-}
-
-func (bi *bencodeInfo) toTorrentFile() (TorrentFile, error) {
-	infoHash, err := bi.hash()
-	if err != nil {
-		return TorrentFile{}, err
-	}
-	pieceHashes, err := bi.splitPieceHashes()
-	if err != nil {
-		return TorrentFile{}, err
-	}
-
-	t := TorrentFile{
-		InfoHash:    infoHash,
-		PieceHashes: pieceHashes,
-		PieceLength: bi.PieceLength,
-		Length:      bi.Length,
-		Name:        bi.Name,
-	}
-
 	return t, nil
 }
 
@@ -144,18 +105,4 @@ func (t TorrentFile) Info() string {
 
 func (t TorrentFile) NumPieces() int {
 	return len(t.PieceHashes)
-}
-
-func (bi bencodeInfo) String() string {
-	var str []string
-	str = append(str, fmt.Sprintf("Piece Length: %d", bi.PieceLength))
-	pieceHashes, _ := bi.splitPieceHashes()
-	str = append(str, fmt.Sprintln("Piece Hashes: "))
-	for pieceHash := range pieceHashes {
-		str = append(str, fmt.Sprintln(pieceHash))
-	}
-	str = append(str, fmt.Sprintf("Name: %s", bi.Name))
-	str = append(str, fmt.Sprintf("Length: %d", bi.Length))
-
-	return strings.Join(str, "\n")
 }

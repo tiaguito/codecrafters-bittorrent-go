@@ -98,48 +98,82 @@ func (d *Downloader) CreateClient(peer peers.Peer, extensionsEnabled bool) error
 	return nil
 }
 
-func (d *Downloader) DownloadPiece(index int, peer peers.Peer) error {
-	/* peer messages */
-	// 1. receive bitfield
-	// included in the client instantiation
-	client, ok := d.Clients[peer.String()]
-	if !ok {
-		return fmt.Errorf("no client connected to peer %s", peer)
-	}
-
+func (d *Downloader) DownloadPiece(pieceIndex int, client *client.Client) error {
 	// 2. send interested
-	if err := client.SendInterested(); err != nil {
-		return fmt.Errorf("failed to send interested: %w", err)
+	if !client.Interested {
+		if err := client.SendInterested(); err != nil {
+			return fmt.Errorf("failed to send interested: %w", err)
+		}
+		client.Interested = true
 	}
 
 	// 3. send unchoke
-	if err := client.SendUnchoke(); err != nil {
-		return fmt.Errorf("failed to receive unchoke: %w", err)
+	if client.Choked {
+		if err := client.SendUnchoke(); err != nil {
+			return fmt.Errorf("failed to receive unchoke: %w", err)
+		}
+		m, err := client.Read()
+		if err != nil {
+			return fmt.Errorf("failed to receive unchoke: %w", err)
+		}
+
+		if m == nil {
+			return fmt.Errorf("expected unchoke but got %s", m)
+		}
+
+		if m.ID != messages.MsgUnchoke {
+			return fmt.Errorf("expected unchoke but got ID %d", m.ID)
+		}
+
+		client.Choked = false
 	}
 
-	m, err := client.Read()
-	if err != nil {
-		return fmt.Errorf("failed to receive unchoke: %w", err)
+	piece := d.PieceManager.Pieces[pieceIndex]
+	piece.State = PieceStatePending
+	// 4.2 send a request message for each block
+	// 5. Wait for piece message for each requested block
+	data := make([]byte, piece.Length)
+
+	for blockIdx, block := range piece.Blocks {
+		// fmt.Printf("sending request to %s to download block from piece %d\n", client.Conn.RemoteAddr().String(), pieceIndex)
+		if err := client.SendRequest(pieceIndex, block.Begin, block.Length); err != nil {
+			piece.State = PieceStateNone
+			return fmt.Errorf("failed to send request: %w", err)
+		}
+
+		// fmt.Printf("reading response from %s\n", client.Conn.RemoteAddr().String())
+		m, err := client.Read()
+		if err != nil {
+			piece.State = PieceStateNone
+			return fmt.Errorf("failed to receive response: %w", err)
+		}
+
+		switch m.ID {
+		case messages.MsgUnchoke:
+			client.Choked = false
+		case messages.MsgChoke:
+			client.Choked = true
+		case messages.MsgHave:
+			index, err := messages.ParseHave(m)
+			if err != nil {
+				return err
+			}
+			client.Bitfield.SetPiece(index)
+		case messages.MsgPiece:
+			// fmt.Printf("parsing block received from %s\n", client.Conn.RemoteAddr().String())
+			_, err = messages.ParsePiece(pieceIndex, data, m)
+			if err != nil {
+				piece.State = PieceStateNone
+				return fmt.Errorf("error parsing block #%d: %w", blockIdx, err)
+			}
+			piece.Downloaded += block.Length
+			block.Data = data[block.Begin : block.Begin+block.Length]
+		}
 	}
 
-	if m == nil {
-		return fmt.Errorf("expected unchoke but got %s", m)
-	}
+	d.PieceManager.Pieces[pieceIndex].State = PieceStateComplete
 
-	if m.ID != messages.MsgUnchoke {
-		return fmt.Errorf("expected unchoke but got ID %d", m.ID)
-	}
-
-	client.Choked = false
-
-	_, err = d.attemptToDownloadPiece(peer.String(), index)
-	if err != nil {
-		return fmt.Errorf("failed to download piece: %w", err)
-	}
-
-	d.PieceManager.Pieces[index].State = PieceStateComplete
-
-	if !d.PieceManager.Pieces[index].Verify() {
+	if !d.PieceManager.Pieces[pieceIndex].Verify() {
 		return fmt.Errorf("piece received has different value to piece hash in torrent file")
 	}
 
@@ -159,6 +193,7 @@ func (d *Downloader) DownloadFile() {
 
 	// I'm assuming all pieces will be downloaded with no problem
 	// whatsoever
+	fmt.Println("Starting download worker")
 	for _, peer := range d.Peers {
 		go d.startDownloadWorker(peer, workQueue, results)
 	}
@@ -167,7 +202,7 @@ func (d *Downloader) DownloadFile() {
 
 	for donePieces < d.File.NumPieces() {
 		idx := <-results
-		fmt.Println("Received piece", idx)
+		fmt.Printf("Received piece #%d\n", idx)
 		donePieces++
 	}
 
@@ -181,38 +216,13 @@ func (d *Downloader) startDownloadWorker(peer peers.Peer, workQueue chan int, re
 
 	fmt.Printf("Started connection with peer %s\n", peer)
 
-	// 2. send interested
-	if err := client.SendInterested(); err != nil {
-		fmt.Printf("failed to send interested: %s", err)
-	}
-
-	// 3. send unchoke
-	if err := client.SendUnchoke(); err != nil {
-		fmt.Printf("failed to receive unchoke: %s", err)
-	}
-
-	m, err := client.Read()
-	if err != nil {
-		fmt.Printf("failed to receive unchoke: %s", err)
-	}
-
-	if m == nil {
-		fmt.Printf("expected unchoke but got %s", m)
-	}
-
-	if m.ID != messages.MsgUnchoke {
-		fmt.Printf("expected unchoke but got ID %d", m.ID)
-	}
-
-	client.Choked = false
-
 	for idx := range workQueue {
 		d.PieceManager.Missing[idx] = false
 		d.PieceManager.Pieces[idx].State = PieceStatePending
 		d.PieceManager.InProgress[idx] = true
 
-		fmt.Printf("Attempting to download piece %d\n", idx)
-		_, err := d.attemptToDownloadPiece(peer.String(), idx)
+		fmt.Printf("Attempting to download piece %d from %s\n", idx, peer.String())
+		err := d.DownloadPiece(idx, client)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "failed to download piece %d", idx)
 			delete(d.PieceManager.InProgress, idx)
@@ -227,35 +237,4 @@ func (d *Downloader) startDownloadWorker(peer peers.Peer, workQueue chan int, re
 
 		results <- idx
 	}
-}
-
-func (d *Downloader) attemptToDownloadPiece(peerAddress string, pieceIndex int) ([]byte, error) {
-	client := d.Clients[peerAddress]
-	piece := d.PieceManager.Pieces[pieceIndex]
-	// 4.2 send a request message for each block
-	// 5. Wait for piece message for each requested block
-	data := make([]byte, piece.Length)
-
-	for _, block := range piece.Blocks {
-		fmt.Printf("sending request to %s\n", peerAddress)
-		if err := client.SendRequest(pieceIndex, block.Begin, block.Length); err != nil {
-			return nil, fmt.Errorf("failed to send request: %w", err)
-		}
-
-		fmt.Printf("reading response from %s\n", peerAddress)
-		m, err := client.Read()
-		if err != nil {
-			return nil, fmt.Errorf("failed to receive request: %w", err)
-		}
-
-		fmt.Printf("parsing piece received from %s\n", peerAddress)
-		_, err = messages.ParsePiece(pieceIndex, data, m)
-		if err != nil {
-			return nil, fmt.Errorf("error parsing piece: %w", err)
-		}
-		piece.Downloaded += block.Length
-		block.Data = data[block.Begin : block.Begin+block.Length]
-	}
-
-	return data, nil
 }

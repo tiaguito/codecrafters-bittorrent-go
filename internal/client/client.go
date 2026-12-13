@@ -5,17 +5,17 @@ import (
 	"fmt"
 	"net"
 
+	"github.com/codecrafters-io/bittorrent-starter-go/internal/bitfield"
 	"github.com/codecrafters-io/bittorrent-starter-go/internal/handshake"
 	"github.com/codecrafters-io/bittorrent-starter-go/internal/messages"
 	"github.com/codecrafters-io/bittorrent-starter-go/internal/peers"
 	infohash "github.com/codecrafters-io/bittorrent-starter-go/internal/types"
 )
 
-type Bitfield []byte
-
 type Client struct {
 	Conn              net.Conn
-	Bitfield          Bitfield
+	Bitfield          bitfield.Bitfield
+	Interested        bool
 	Choked            bool
 	InfoHash          infohash.T
 	PeerID            [20]byte

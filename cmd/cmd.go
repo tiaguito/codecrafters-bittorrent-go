@@ -72,12 +72,12 @@ func infoCommand(c *Cmd, args []string) error {
 		return fmt.Errorf("usage: info <torrent file>")
 	}
 
-	downloader, err := p2p.NewTorrentFileDownloader(args[0])
+	tf, err := torrentfile.Open(args[0])
 	if err != nil {
-		return fmt.Errorf("failed to create dowloader: %w", err)
+		return err
 	}
 
-	fmt.Fprintln(c.out, downloader.File.Info())
+	fmt.Fprintln(c.out, tf.Info())
 
 	return nil
 }
@@ -133,30 +133,37 @@ func downloadPieceCommand(c *Cmd, args []string) error {
 		return fmt.Errorf("failed to create dowloader: %w", err)
 	}
 
-	downloader.CreateClient(downloader.Peers[0], true)
+	for _, peer := range downloader.Peers {
+		if err = downloader.CreateClient(peer, true); err != nil {
+			return err
+		}
 
-	downloader.Clients[downloader.Peers[0].String()].DoHandshake()
-	downloader.Clients[downloader.Peers[0].String()].ReadBitfield()
+		downloader.Clients[peer.String()].DoHandshake()
+		downloader.Clients[peer.String()].ReadBitfield()
 
-	index, err := strconv.Atoi(args[3])
-	if err != nil {
-		return fmt.Errorf("failed to convert index: %w", err)
-	}
+		pieceIndex, err := strconv.Atoi(args[3])
+		if err != nil {
+			return fmt.Errorf("failed to convert index: %w", err)
+		}
 
-	if err = downloader.DownloadPiece(index, downloader.Peers[0]); err != nil {
-		return err
-	}
+		if downloader.Clients[peer.String()].Bitfield.HasPiece(pieceIndex) {
+			if err = downloader.DownloadPiece(pieceIndex, downloader.Clients[peer.String()]); err != nil {
+				return err
+			}
+			// save piece to file
+			file, err := os.Create(args[1])
+			if err != nil {
+				return fmt.Errorf("failed to create file: %w", err)
+			}
+			defer file.Close()
 
-	// save piece to file
-	file, err := os.Create(args[1])
-	if err != nil {
-		return fmt.Errorf("failed to create file: %w", err)
-	}
-	defer file.Close()
-
-	_, err = file.Write(downloader.PieceManager.Pieces[index].AssembleData())
-	if err != nil {
-		return fmt.Errorf("failed to write data to file: %w", err)
+			_, err = file.Write(downloader.PieceManager.Pieces[pieceIndex].AssembleData())
+			if err != nil {
+				return fmt.Errorf("failed to write data to file: %w", err)
+			}
+			fmt.Printf("Downloaded piece #%d successfully.\n", pieceIndex)
+			break
+		}
 	}
 
 	return nil
@@ -401,7 +408,7 @@ func magnetInfoCommand(c *Cmd, args []string) error {
 		return fmt.Errorf("data has bad offset in payload: %d", begin)
 	}
 
-	t, err := torrentfile.ToTorrentFile(*downloader.Magnet, payload[begin:])
+	t, err := torrentfile.Load(*downloader.Magnet, bytes.NewReader(payload[begin:]))
 	if err != nil {
 		return fmt.Errorf("error generating a .torrent file: %s", err)
 	}
