@@ -42,15 +42,16 @@ func (c *Cmd) Execute(args []string) error {
 }
 
 var commandHandlers = map[string]func(*Cmd, []string) error{
-	"decode":           decodeCommand,
-	"info":             infoCommand,
-	"peers":            peersCommand,
-	"handshake":        handshakeCommand,
-	"download_piece":   downloadPieceCommand,
-	"download":         downloadCommand,
-	"magnet_parse":     magnetParseCommand,
-	"magnet_handshake": magnetHandshakeCommand,
-	"magnet_info":      magnetInfoCommand,
+	"decode":                decodeCommand,
+	"info":                  infoCommand,
+	"peers":                 peersCommand,
+	"handshake":             handshakeCommand,
+	"download_piece":        downloadPieceCommand,
+	"download":              downloadCommand,
+	"magnet_parse":          magnetParseCommand,
+	"magnet_handshake":      magnetHandshakeCommand,
+	"magnet_info":           magnetInfoCommand,
+	"magnet_download_piece": magnetDownloadPieceCommand,
 }
 
 func decodeCommand(c *Cmd, args []string) error {
@@ -414,6 +415,159 @@ func magnetInfoCommand(c *Cmd, args []string) error {
 	}
 
 	fmt.Fprintln(c.out, t.Info())
+
+	return nil
+}
+
+func magnetDownloadPieceCommand(c *Cmd, args []string) error {
+	if len(args) != 4 {
+		return fmt.Errorf("usage: magnet_download_piece -o <piece destination path> <magnet file> <piece index>")
+	}
+
+	fmt.Println("Creating downloader")
+	downloader, err := p2p.NewMagnetLinkDownloader(args[2])
+	if err != nil {
+		return err
+	}
+
+	for _, peer := range downloader.Peers {
+		if err := downloader.CreateClient(peer, true); err != nil {
+			return err
+		}
+		clt := downloader.Clients[peer.String()]
+
+		if err := clt.DoHandshake(); err != nil {
+			return err
+		}
+
+		if err := clt.ReadBitfield(); err != nil {
+			return err
+		}
+
+		fmt.Println("Getting piece index")
+		pieceIndex, err := strconv.Atoi(args[3])
+		fmt.Println("Piece", pieceIndex)
+
+		if clt.Bitfield.HasPiece(pieceIndex) {
+			dict := make(map[string]map[string]uint8)
+			dict["m"] = map[string]uint8{
+				"ut_metadata": uint8(1),
+			}
+
+			var bencodedDict bytes.Buffer
+
+			if err := bencode.Marshal(&bencodedDict, dict); err != nil {
+				return err
+			}
+
+			msg := &messages.Message{
+				ID:      messages.MsgExtended,
+				Payload: []byte{0},
+			}
+
+			msg.Payload = append(msg.Payload, bencodedDict.Bytes()...)
+
+			if _, err = clt.Conn.Write(msg.Serialize()); err != nil {
+				return err
+			}
+
+			resp, err := clt.Read()
+			if err != nil {
+				return err
+			}
+
+			if resp == nil {
+				return fmt.Errorf("expected extension handshake but got %s", resp)
+			}
+
+			if resp.ID != messages.MsgExtended {
+				return fmt.Errorf("expected extension handshake but got ID %d", resp.ID)
+			}
+
+			bencodedValue := bytes.NewReader(resp.Payload[1:])
+			respHandshake := &magnet.ExtendedHandshake{}
+			if err := bencode.Unmarshal(bencodedValue, respHandshake); err != nil {
+				return err
+			}
+
+			metadata_extension_id := respHandshake.M["ut_metadata"]
+
+			msg = &messages.Message{
+				ID:      messages.MsgExtended,
+				Payload: []byte{byte(metadata_extension_id)},
+			}
+
+			reqDict := make(map[string]int)
+			reqDict["msg_type"] = 0
+			reqDict["piece"] = 0
+
+			var bencodedReqDict bytes.Buffer
+
+			if err := bencode.Marshal(&bencodedReqDict, reqDict); err != nil {
+				return err
+			}
+
+			msg.Payload = append(msg.Payload, bencodedReqDict.Bytes()...)
+
+			if _, err = clt.Conn.Write(msg.Serialize()); err != nil {
+				return err
+			}
+
+			resp, err = clt.Read()
+			if err != nil {
+				return err
+			}
+
+			if resp == nil {
+				return fmt.Errorf("expected extension message response but got %s", resp)
+			}
+
+			if resp.ID != messages.MsgExtended {
+				return fmt.Errorf("exptected extension message response but got %d", resp.ID)
+			}
+
+			payload := resp.Payload[1:]
+
+			var bencodedDictResp messages.ExtendedMetadataRequestMsg
+			if err := bencode.Unmarshal(bytes.NewReader(payload), &bencodedDictResp); err != nil {
+				return fmt.Errorf("error unmarshalling bencode: %s", err)
+			}
+
+			if bencodedDictResp.Type != messages.DataMetadataExtensionMsgType {
+				return fmt.Errorf("expected data type extension message but got %d", bencodedDictResp.Type)
+			}
+
+			begin := len(payload) - bencodedDictResp.PieceSize()
+			if begin < 0 || begin >= len(resp.Payload) {
+				return fmt.Errorf("data has bad offset in payload: %d", begin)
+			}
+
+			t, err := torrentfile.Load(*downloader.Magnet, bytes.NewReader(payload[begin:]))
+			if err != nil {
+				return fmt.Errorf("error generating a .torrent file: %s", err)
+			}
+
+			downloader.File = &t
+			downloader.PieceManager = p2p.NewPieceManager(t)
+
+			if err = downloader.DownloadPiece(pieceIndex, clt); err != nil {
+				return err
+			}
+			// save piece to file
+			file, err := os.Create(args[1])
+			if err != nil {
+				return fmt.Errorf("failed to create file: %w", err)
+			}
+			defer file.Close()
+
+			_, err = file.Write(downloader.PieceManager.Pieces[pieceIndex].AssembleData())
+			if err != nil {
+				return fmt.Errorf("failed to write data to file: %w", err)
+			}
+			fmt.Printf("Downloaded piece #%d successfully.\n", pieceIndex)
+			break
+		}
+	}
 
 	return nil
 }
