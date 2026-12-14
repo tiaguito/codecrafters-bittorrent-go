@@ -216,9 +216,11 @@ func (d *Downloader) startDownloadWorker(peer peers.Peer, workQueue chan int, re
 	fmt.Printf("Started connection with peer %s\n", peer)
 
 	for idx := range workQueue {
+		d.PieceManager.mu.RLock()
 		d.PieceManager.Missing[idx] = false
 		d.PieceManager.Pieces[idx].State = PieceStatePending
 		d.PieceManager.InProgress[idx] = true
+		d.PieceManager.mu.RUnlock()
 
 		fmt.Printf("Attempting to download piece %d from %s\n", idx, peer.String())
 		err := d.DownloadPiece(idx, client)
@@ -230,9 +232,11 @@ func (d *Downloader) startDownloadWorker(peer peers.Peer, workQueue chan int, re
 		} else {
 			fmt.Printf("Downloaded piece %d\n", idx)
 
+			d.PieceManager.mu.RLock()
 			d.PieceManager.Pieces[idx].State = PieceStateComplete
 			d.PieceManager.InProgress[idx] = false
 			d.PieceManager.Downloaded[idx] = true
+			d.PieceManager.mu.RUnlock()
 
 			results <- idx
 		}
