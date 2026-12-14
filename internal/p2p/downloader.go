@@ -2,7 +2,6 @@ package p2p
 
 import (
 	"fmt"
-	"os"
 	"sync"
 
 	"github.com/codecrafters-io/bittorrent-starter-go/internal/client"
@@ -224,17 +223,18 @@ func (d *Downloader) startDownloadWorker(peer peers.Peer, workQueue chan int, re
 		fmt.Printf("Attempting to download piece %d from %s\n", idx, peer.String())
 		err := d.DownloadPiece(idx, client)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to download piece %d", idx)
+			fmt.Errorf("failed to download piece %d: %w", idx, err)
 			delete(d.PieceManager.InProgress, idx)
 			d.PieceManager.Missing[idx] = true
 			workQueue <- idx
+		} else {
+			fmt.Printf("Downloaded piece %d\n", idx)
+
+			d.PieceManager.Pieces[idx].State = PieceStateComplete
+			d.PieceManager.InProgress[idx] = false
+			d.PieceManager.Downloaded[idx] = true
+
+			results <- idx
 		}
-		fmt.Printf("Downloaded piece %d\n", idx)
-
-		d.PieceManager.Pieces[idx].State = PieceStateComplete
-		d.PieceManager.InProgress[idx] = false
-		d.PieceManager.Downloaded[idx] = true
-
-		results <- idx
 	}
 }
