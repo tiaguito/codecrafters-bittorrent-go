@@ -452,9 +452,7 @@ func magnetDownloadPieceCommand(c *Cmd, args []string) error {
 			return err
 		}
 
-		fmt.Println("Getting piece index")
 		pieceIndex, err := strconv.Atoi(args[3])
-		fmt.Println("Piece", pieceIndex)
 
 		if clt.Bitfield.HasPiece(pieceIndex) {
 			dict := make(map[string]map[string]uint8)
@@ -507,7 +505,7 @@ func magnetDownloadPieceCommand(c *Cmd, args []string) error {
 
 			reqDict := make(map[string]int)
 			reqDict["msg_type"] = 0
-			reqDict["piece"] = pieceIndex
+			reqDict["piece"] = 0
 
 			var bencodedReqDict bytes.Buffer
 
